@@ -1,0 +1,47 @@
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&display=swap');
+@import "tailwindcss";
+
+body {
+  font-family: 'Poppins', sans-serif;
+  background-color: #0f0f0f;
+  color: white;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  overflow-x: hidden;
+}
+
+.card-monster {
+  background: #1a1a1a;
+  border: 1px solid #262626;
+  transition: transform 0.2s;
+}
+
+.tab-active {
+  background-color: #f9d423;
+  color: black;
+}
+
+.tab-inactive {
+  background-color: #1a1a1a;
+  color: #a1a1aa;
+  border: 1px solid #262626;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.hide-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* === SCROLL EN MENÚ DE BEBIDAS === */
+.scrollbar-monster::-webkit-scrollbar {
+  width: 6px;
+}
+.scrollbar-monster::-webkit-scrollbar-thumb {
+  background-color: #f9d423;
+  border-radius: 20px;
+}
