@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import type { Product, Bebida, CartItem, SalsaId } from '../types';
+import { saveCartToStorage, loadCartFromStorage, clearCartFromStorage } from '../utils/cartPersistence';
 
 const salsasNombres: Record<SalsaId, string> = {
   rosada: "Salsa Rosada",
@@ -9,12 +10,46 @@ const salsasNombres: Record<SalsaId, string> = {
   picante: "Picante"
 };
 
+const PERSIST_DEBOUNCE_MS = 1000;
+
 export default function useCart() {
   const [carrito, setCarrito] = useState<CartItem[]>([]);
   const [salsasSeleccionadas, setSalsasSeleccionadas] = useState<Record<SalsaId, number>>({
     rosada: 0, roja: 0, mayonesa: 0, picante: 0
   });
   const [bebidasSeleccionadas, setBebidasSeleccionadas] = useState<Record<string, number>>({});
+  const persistTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cargar desde localStorage al montar
+  useEffect(() => {
+    const loaded = loadCartFromStorage();
+    if (loaded) {
+      setCarrito(loaded.carrito);
+      setSalsasSeleccionadas(loaded.salsasSeleccionadas);
+      setBebidasSeleccionadas(loaded.bebidasSeleccionadas);
+    }
+  }, []);
+
+  // Guardar en localStorage con debounce
+  useEffect(() => {
+    if (persistTimeoutRef.current !== null) {
+      clearTimeout(persistTimeoutRef.current);
+    }
+
+    persistTimeoutRef.current = setTimeout(() => {
+      saveCartToStorage({
+        carrito,
+        salsasSeleccionadas,
+        bebidasSeleccionadas
+      });
+    }, PERSIST_DEBOUNCE_MS);
+
+    return () => {
+      if (persistTimeoutRef.current !== null) {
+        clearTimeout(persistTimeoutRef.current);
+      }
+    };
+  }, [carrito, salsasSeleccionadas, bebidasSeleccionadas]);
 
   const agregarAlCarrito = (producto: Product) => {
     setCarrito(prev => {
@@ -74,6 +109,7 @@ export default function useCart() {
     setCarrito([]);
     setSalsasSeleccionadas({ rosada: 0, roja: 0, mayonesa: 0, picante: 0 });
     setBebidasSeleccionadas({});
+    clearCartFromStorage();
   };
 
   return {
