@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import type { Product, Bebida, CartItem, SalsaId } from '../types';
 import { saveCartToStorage, loadCartFromStorage, clearCartFromStorage } from '../utils/cartPersistence';
+import { toastStyles } from '../utils/toastConfig';
 
 const salsasNombres: Record<SalsaId, string> = {
   rosada: "Salsa Rosada",
@@ -61,7 +62,12 @@ export default function useCart() {
       }
       return [...prev, { ...producto, cantidad: 1 }];
     });
-    toast.success(`¡${producto.nombre} añadida!`, { icon: '👹' });
+
+    // Toast mejorado
+    toast.success(`✅ ${producto.nombre} +1 al carrito`, {
+      ...toastStyles.add,
+      duration: 3000
+    });
   };
 
   const cambiarCantidad = (index: number, delta: number) => {

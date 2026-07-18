@@ -1,58 +1,35 @@
-import { useState, useEffect } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
-import { db } from '../firebase';
-import type { Product } from '../types';
+import toast from 'react-hot-toast';
 import { useCartContext } from '../context/CartContext';
+import { useSearch } from '../hooks/useSearch';
+import { useProducts } from '../hooks/useFirestoreQueries';
+import { MenuGridSkeleton, ErrorRetry } from './LoadingSkeletons';
 import ProductCard from './ProductCard';
 
 interface MenuGridProps {
   categoria: string;
+  searchTerm?: string;
 }
 
-export default function MenuGrid({ categoria }: MenuGridProps) {
-  const [productos, setProductos] = useState<Product[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
+export default function MenuGrid({ categoria, searchTerm = '' }: MenuGridProps) {
   const { agregarAlCarrito } = useCartContext();
+  const { data: productos = [], isLoading, isError, refetch } = useProducts();
+  const productosPorCategoria = productos.filter(p => p.categoria === categoria);
+  const productosFiltrados = useSearch(productosPorCategoria, searchTerm);
 
-  useEffect(() => {
-    const cargarProductos = async () => {
-      setLoading(true);
-      try {
-        const querySnapshot = await getDocs(collection(db, 'productos'));
-        const productosData = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        })) as Product[];
-
-        setProductos(productosData);
-      } catch (err) {
-        console.error("Error cargando productos:", err);
-        setError(true);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    cargarProductos();
-  }, []);
-
-  const productosFiltrados = productos.filter(p => p.categoria === categoria);
-
-  if (loading) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
-        <p className="text-center py-10 text-yellow-500 animate-pulse font-black italic">
-          CAZANDO COMIDA EN LA NUBE...
-        </p>
-      </div>
-    );
+  if (isLoading) {
+    return <MenuGridSkeleton />;
   }
 
-  if (error) {
+  if (isError) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-12">
-        <p className="text-center py-10 text-red-600 font-bold">ERROR DE CONEXIÓN.</p>
+        <ErrorRetry
+          message="Error cargando productos"
+          onRetry={() => {
+            refetch();
+            toast.success('Reintentando...');
+          }}
+        />
       </div>
     );
   }

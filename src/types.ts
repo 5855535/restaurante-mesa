@@ -18,3 +18,15 @@ export interface Bebida {
 }
 
 export type SalsaId = 'rosada' | 'roja' | 'mayonesa' | 'picante';
+
+export interface Review {
+  id: string;
+  productId: string;
+  userId: string;
+  userName: string;
+  userPhoto: string;
+  rating: number;
+  comment: string;
+  createdAt: Date;
+  updatedAt: Date;
+}

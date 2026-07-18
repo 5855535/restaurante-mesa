@@ -1,9 +1,17 @@
 import { useState, useEffect } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
-import { db } from '../firebase';
-import type { Bebida, SalsaId } from '../types';
+import toast from 'react-hot-toast';
+import type { SalsaId, Bebida } from '../types';
 import { useCartContext } from '../context/CartContext';
+import { useAuthContext } from '../context/AuthContext';
 import useUbicacion from '../hooks/useUbicacion';
+import { useOrderHistory } from '../hooks/useOrderHistory';
+import { useBebidas } from '../hooks/useFirestoreQueries';
+import { BebidasSkeleton } from './LoadingSkeletons';
+import WhatsAppTransition from './WhatsAppTransition';
+import { generateOrderSummary, copyToClipboard, shareViaWhatsApp } from '../utils/shareUtils';
+import { toastStyles } from '../utils/toastConfig';
+import { calculateOrderBreakdown } from '../utils/orderCalculations';
+import OrderSummaryModal from './OrderSummaryModal';
 
 const TELEFONO_WHATSAPP = '573203707804';
 
@@ -13,9 +21,10 @@ interface CartModalProps {
 }
 
 export default function CartModal({ isOpen, onClose }: CartModalProps) {
-  const [bebidasData, setBebidasData] = useState<Bebida[]>([]);
   const [salsasAbiertas, setSalsasAbiertas] = useState(false);
   const [bebidasAbiertas, setBebidasAbiertas] = useState(false);
+  const [mostrarResumen, setMostrarResumen] = useState(false);
+  const [mostrarTransicion, setMostrarTransicion] = useState(false);
 
   const {
     carrito,
@@ -25,28 +34,12 @@ export default function CartModal({ isOpen, onClose }: CartModalProps) {
     cambiarSalsa,
     cambiarBebida,
     calcularTotal,
-    salsasNombres
+    salsasNombres,
+    vaciarCarrito
   } = useCartContext();
 
   const ubicacion = useUbicacion();
-
-  // Cargar bebidas desde Firebase
-  useEffect(() => {
-    const cargarBebidas = async () => {
-      try {
-        const snapshot = await getDocs(collection(db, 'bebidas'));
-        const bebidas = snapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        })) as Bebida[];
-        setBebidasData(bebidas);
-      } catch (error) {
-        console.error("Error cargando bebidas:", error);
-      }
-    };
-
-    cargarBebidas();
-  }, []);
+  const { data: bebidasData = [] as Bebida[], isLoading: bebidasLoading, isError: bebidasError, refetch: refetchBebidas } = useBebidas();
 
   // Bloquear el scroll del fondo mientras el modal está abierto
   useEffect(() => {
@@ -58,42 +51,77 @@ export default function CartModal({ isOpen, onClose }: CartModalProps) {
 
   const enviarOrdenWhatsApp = () => {
     if (carrito.length === 0) return;
-
-    let msg = `👹 *PEDIDO MONSTER BURGER*\n\n`;
-
-    carrito.forEach(item => {
-      msg += `✅ *${item.cantidad}x* ${item.nombre}\n`;
-    });
-
-    // Salsas
-    let salsasTexto = '';
-    (Object.keys(salsasNombres) as SalsaId[]).forEach(key => {
-      const cant = salsasSeleccionadas[key];
-      if (cant > 0) salsasTexto += `${cant}x ${salsasNombres[key]}\n`;
-    });
-    if (salsasTexto) msg += `\n🥫 *SALSAS:*\n${salsasTexto}`;
-
-    // Bebidas
-    let bebidasTexto = '';
-    bebidasData.forEach(bebida => {
-      const cant = bebidasSeleccionadas[bebida.id] || 0;
-      if (cant > 0) {
-        const subtotal = bebida.precio * cant;
-        bebidasTexto += `${cant}x ${bebida.nombre} ($${subtotal.toLocaleString()})\n`;
-      }
-    });
-    if (bebidasTexto) msg += `\n🥤 *BEBIDAS:*\n${bebidasTexto}`;
-
-    const totalSalsas = Object.values(salsasSeleccionadas).reduce((a, b) => a + b, 0);
-    const cargoSalsas = Math.floor(totalSalsas / 2) * 1000;
-    if (cargoSalsas > 0) msg += `\n🍅 *CARGO EXTRA POR SALSAS:* $${cargoSalsas.toLocaleString()}\n`;
-
-    msg += `\n💰 *TOTAL FINAL: $${calcularTotal(bebidasData).toLocaleString()}*`;
-    msg += `\n\n📍 *UBICACIÓN:* ${ubicacion}`;
-
-    window.open(`https://wa.me/${TELEFONO_WHATSAPP}?text=${encodeURIComponent(msg)}`, '_blank');
-    onClose();
+    setMostrarResumen(true);
   };
+
+
+  const { user } = useAuthContext();
+  const { saveOrder } = useOrderHistory();
+
+  const confirmarOrden = async () => {
+    const totalSalsas = Object.values(salsasSeleccionadas).reduce((a, b) => a + b, 0);
+
+    // Mostrar transición inmediatamente
+    setMostrarResumen(false);
+    setMostrarTransicion(true);
+
+    // Guardar orden en Firestore en background (no bloquea)
+    if (user) {
+      const orderData = {
+        items: carrito,
+        salsas: salsasSeleccionadas,
+        bebidas: bebidasSeleccionadas,
+        breakdown: calculateOrderBreakdown(
+          carrito,
+          totalSalsas,
+          bebidasData
+            .filter(b => bebidasSeleccionadas[b.id] > 0)
+            .map(b => ({ precio: b.precio, cantidad: bebidasSeleccionadas[b.id] }))
+        ),
+        ubicacion,
+        estado: 'pendiente' as const
+      };
+      saveOrder(orderData).catch(error => {
+        console.error('Error guardando orden:', error);
+        toast.error('Error al guardar orden', toastStyles.error);
+      });
+    }
+
+    // Enviar a WhatsApp después de 500ms
+    setTimeout(() => {
+      const summary = generateOrderSummary({
+        items: carrito,
+        salsas: salsasSeleccionadas,
+        bebidas: bebidasData
+          .filter(b => bebidasSeleccionadas[b.id] > 0)
+          .map(b => ({
+            nombre: b.nombre,
+            cantidad: bebidasSeleccionadas[b.id],
+            precio: b.precio
+          })),
+        total: calcularTotal(bebidasData),
+        ubicacion,
+        salsasNombres
+      });
+      shareViaWhatsApp(TELEFONO_WHATSAPP, summary);
+    }, 500);
+
+    // Cerrar todo después de 3 segundos
+    setTimeout(() => {
+      setMostrarTransicion(false);
+      vaciarCarrito();
+      onClose();
+    }, 3000);
+  };
+
+  const totalSalsas = Object.values(salsasSeleccionadas).reduce((a, b) => a + b, 0);
+  const breakdown = calculateOrderBreakdown(
+    carrito,
+    totalSalsas,
+    bebidasData
+      .filter(b => bebidasSeleccionadas[b.id] > 0)
+      .map(b => ({ precio: b.precio, cantidad: bebidasSeleccionadas[b.id] }))
+  );
 
   if (!isOpen) return null;
 
@@ -191,35 +219,82 @@ export default function CartModal({ isOpen, onClose }: CartModalProps) {
           {bebidasAbiertas && (
             <div className="px-6 pb-6">
               <p className="text-gray-400 text-sm mb-4">Elige tus bebidas</p>
-              <div className="space-y-4 max-h-[260px] overflow-y-auto pr-2 scrollbar-monster">
-                {bebidasData.length > 0 ? (
-                  bebidasData.map(bebida => (
-                    <div key={bebida.id} className="flex items-center justify-between bg-zinc-800 p-4 rounded-2xl">
-                      <span className="font-medium">{bebida.nombre}</span>
-                      <div className="flex items-center gap-4">
-                        <button onClick={() => cambiarBebida(bebida.id, -1)} className="w-8 h-8 bg-zinc-700 hover:bg-red-600 rounded-xl flex items-center justify-center text-xl font-bold">-</button>
-                        <span className="font-bold text-xl w-8 text-center">{bebidasSeleccionadas[bebida.id] || 0}</span>
-                        <button onClick={() => cambiarBebida(bebida.id, 1)} className="w-8 h-8 bg-zinc-700 hover:bg-green-600 rounded-xl flex items-center justify-center text-xl font-bold">+</button>
+              {bebidasLoading ? (
+                <BebidasSkeleton />
+              ) : bebidasError ? (
+                <div className="text-center py-4">
+                  <p className="text-red-500 font-bold mb-2">Error cargando bebidas</p>
+                  <button
+                    onClick={() => {
+                      refetchBebidas();
+                      toast.success('Reintentando...');
+                    }}
+                    className="px-3 py-2 bg-yellow-500 text-black text-sm font-bold rounded-lg hover:bg-yellow-600"
+                  >
+                    Reintentar
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4 max-h-[260px] overflow-y-auto pr-2 scrollbar-monster">
+                  {bebidasData.length > 0 ? (
+                    bebidasData.map(bebida => (
+                      <div key={bebida.id} className="flex items-center justify-between bg-zinc-800 p-4 rounded-2xl">
+                        <span className="font-medium">{bebida.nombre}</span>
+                        <div className="flex items-center gap-4">
+                          <button onClick={() => cambiarBebida(bebida.id, -1)} className="w-8 h-8 bg-zinc-700 hover:bg-red-600 rounded-xl flex items-center justify-center text-xl font-bold">-</button>
+                          <span className="font-bold text-xl w-8 text-center">{bebidasSeleccionadas[bebida.id] || 0}</span>
+                          <button onClick={() => cambiarBebida(bebida.id, 1)} className="w-8 h-8 bg-zinc-700 hover:bg-green-600 rounded-xl flex items-center justify-center text-xl font-bold">+</button>
+                        </div>
                       </div>
-                    </div>
-                  ))
-                ) : (
-                  <p className="text-gray-500 text-center py-4">No hay bebidas disponibles</p>
-                )}
-              </div>
+                    ))
+                  ) : (
+                    <p className="text-gray-500 text-center py-4">No hay bebidas disponibles</p>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Total y botón WhatsApp */}
-        <div className="p-6 border-t border-gray-800 bg-black/60">
-          <div className="flex justify-between items-center mb-6">
+        {/* Total y botones */}
+        <div className="p-6 border-t border-gray-800 bg-black/60 space-y-3">
+          <div className="flex justify-between items-center">
             <span className="text-gray-400 font-bold uppercase text-xs tracking-widest">Total</span>
             <span className="font-black text-3xl text-yellow-500">
               ${calcularTotal(bebidasData).toLocaleString()}
             </span>
           </div>
 
+          {/* Botón Copiar Resumen */}
+          <button
+            onClick={async () => {
+              const summary = generateOrderSummary({
+                items: carrito,
+                salsas: salsasSeleccionadas,
+                bebidas: bebidasData.filter(b => bebidasSeleccionadas[b.id] > 0).map(b => ({
+                  nombre: b.nombre,
+                  cantidad: bebidasSeleccionadas[b.id],
+                  precio: b.precio
+                })),
+                total: calcularTotal(bebidasData),
+                ubicacion,
+                salsasNombres
+              });
+
+              const copied = await copyToClipboard(summary);
+              if (copied) {
+                toast.success('¡Resumen copiado!', toastStyles.success);
+              } else {
+                toast.error('Error al copiar', toastStyles.error);
+              }
+            }}
+            className="w-full bg-blue-500 hover:bg-blue-600 active:scale-95 text-white py-3 rounded-2xl font-bold flex items-center justify-center gap-2 shadow-lg transition-all"
+          >
+            <i className="fas fa-copy text-lg"></i>
+            COPIAR RESUMEN
+          </button>
+
+          {/* Botón Pedir por WhatsApp */}
           <button
             onClick={enviarOrdenWhatsApp}
             className="w-full bg-green-500 hover:bg-green-600 active:scale-95 text-black py-4 rounded-2xl text-lg font-black flex items-center justify-center gap-3 shadow-lg transition-all"
@@ -229,6 +304,22 @@ export default function CartModal({ isOpen, onClose }: CartModalProps) {
           </button>
         </div>
       </div>
+
+      {/* Modal de Resumen */}
+      <OrderSummaryModal
+        isOpen={mostrarResumen}
+        breakdown={breakdown}
+        carrito={carrito}
+        onConfirm={confirmarOrden}
+        onEdit={() => setMostrarResumen(false)}
+        onCancel={() => setMostrarResumen(false)}
+      />
+
+      {/* Animación de Transición a WhatsApp */}
+      <WhatsAppTransition
+        isOpen={mostrarTransicion}
+        onClose={() => setMostrarTransicion(false)}
+      />
     </div>
   );
 }
